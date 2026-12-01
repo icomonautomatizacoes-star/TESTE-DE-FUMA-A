@@ -13,9 +13,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
 
-  <!-- jsPDF & html2canvas -->
+  <!-- jsPDF, html2canvas & SheetJS (Leitura de Excel) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 
   <style>
     :root {
@@ -195,6 +196,13 @@
       font-weight: 600;
       color: #1e293b;
       word-break: break-word;
+    }
+
+    .import-box {
+      background: #f8fafc;
+      border: 1px dashed #94a3b8;
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
     }
 
     .choice-card {
@@ -577,6 +585,35 @@
               Selecione uma placa no campo acima para carregar automaticamente todos os dados técnicos.
             </div>
 
+            <!-- Painel de Atualização Mensal da Base via Planilha -->
+            <div class="import-box mt-4">
+              <div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-3">
+                <div>
+                  <div class="fw-bold text-dark small d-flex align-items-center gap-2">
+                    <i class="bi bi-file-earmark-spreadsheet-fill text-success fs-5"></i>
+                    <span>Atualização Mensal da Frota (Excel / CSV)</span>
+                    <span class="badge bg-primary" id="badgeTotalVeiculos">0 veículos</span>
+                  </div>
+                  <div class="text-muted mt-1" style="font-size: 0.78rem;" id="statusBaseVeiculos">
+                    Base embutida carregada. Os nomes de condutores são ignorados automaticamente (LGPD).
+                  </div>
+                </div>
+
+                <div class="d-flex flex-wrap gap-2">
+                  <input type="file" id="importPlanilhaInput" accept=".xlsx,.xls,.csv" style="display: none;" onchange="importarPlanilhaVeiculos(this)">
+                  <button type="button" class="btn btn-sm btn-outline-primary" onclick="document.getElementById('importPlanilhaInput').click()">
+                    <i class="bi bi-upload"></i> Importar Planilha
+                  </button>
+                  <button type="button" class="btn btn-sm btn-outline-success" id="btnBaixarHtmlAtualizado" style="display: none;" onclick="baixarHtmlAtualizado()">
+                    <i class="bi bi-download"></i> Baixar HTML Atualizado
+                  </button>
+                  <button type="button" class="btn btn-sm btn-outline-secondary" id="btnRestaurarBase" style="display: none;" onclick="restaurarBasePadrao()">
+                    <i class="bi bi-arrow-counterclockwise"></i> Restaurar Padrão
+                  </button>
+                </div>
+              </div>
+            </div>
+
           </div>
         </div>
 
@@ -873,7 +910,7 @@
         <!-- Botões de Ação do Wizard -->
         <div class="border-top p-3 bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
           <div>
-            <button type="button" class="btn btn-secondary" id="btnVoltar" onclick="prevStep()">
+            <button type="button" class="btn btn-secondary" id="btnVoltar" style="display: none;" onclick="prevStep()">
               <i class="bi bi-chevron-left"></i> Voltar
             </button>
           </div>
@@ -1063,8 +1100,16 @@
   <!-- ===================================================================
        CÓDIGO JAVASCRIPT PRINCIPAL
        =================================================================== -->
-  <script>
+  <script id="mainAppScript">
+    /* INICIO_META_BASE */
+    const BASE_META = {
+      origem: "Base embutida padrão",
+      timestamp: 0
+    };
+    /* FIM_META_BASE */
+
     /* BASE COMPLETA DE VEÍCULOS (Nomes anonimizados por LGPD) */
+    /* INICIO_BASE_VEICULOS */
     const RAW_DATA_TSV = `SDT3J54	LM TRANSPORTES	2022	BASE AMAPA	105007-5704 	Em Uso	Hilux	-	046220	17/06/2024  15:01
 SDT3J45	LM TRANSPORTES	2022	BASE AMAPA	105007-5704 	Em Uso	Hilux	-	046169	03/01/2023  10:00
 FYR9A81	LM TRANSPORTES	2023	BASE ANANINDEUA	105007-5711	Em Uso	VW Express c/ Carroceria	-	052886	07/10/2025  10:31
@@ -1352,21 +1397,12 @@ GVP5A60	EMPRESA TERCEIRIZADA	2011	BASE VILA GUILHERME	101005-1029	Em Uso	Ranger	
 GJT0J24	MOVIDA	2024	BASE VILA GUILHERME	101005-1029	Em Uso	S-10 c/ Capota	-	059846	01/07/2026  14:04
 SKL5H76	LM TRANSPORTES	2025	BASE VILA GUILHERME	101005-1028	Em Uso	Bongo c/ Baú	-	043232	23/03/2026  11:12
 ICO6712	ICOMON TECNOLOGIA	1991	BASE VILA GUILHERME	101003-1019	Em Uso	Carreta	-	ADM	13/07/2017  10:00`;
+    /* FIM_BASE_VEICULOS */
 
-    // Processamento da base em array de objetos JavaScript
-    const VEICULOS_DATA = RAW_DATA_TSV.trim().split('\n').map(line => {
-      const p = line.split('\t');
-      return {
-        placa: p[0]?.trim(),
-        proprietario: p[1]?.trim(),
-        mod: p[2]?.trim(),
-        departamento: p[3]?.trim(),
-        centroCusto: p[4]?.trim(),
-        status: p[5]?.trim(),
-        modelo: p[6]?.trim(),
-        re: p[8]?.trim()
-      };
-    }).filter(v => v.placa);
+    const STORAGE_KEY_BASE = 'icomon_frota_fumaca_preta_v1';
+    let currentTsvBase = RAW_DATA_TSV;
+    let currentBaseMeta = { ...BASE_META };
+    let VEICULOS_DATA = [];
 
     // Estado da Aplicação
     let currentStep = 1;
@@ -1375,8 +1411,66 @@ ICO6712	ICOMON TECNOLOGIA	1991	BASE VILA GUILHERME	101003-1019	Em Uso	Carreta	-	
     let foto1Base64 = null;
     let foto2Base64 = null;
 
-    document.addEventListener("DOMContentLoaded", () => {
+    function parseTsvToVeiculos(tsvString) {
+      return tsvString.trim().split('\n').map(line => {
+        const p = line.split('\t');
+        return {
+          placa: (p[0] || '').trim().toUpperCase(),
+          proprietario: (p[1] || '-').trim(),
+          mod: (p[2] || '-').trim(),
+          departamento: (p[3] || '-').trim(),
+          centroCusto: (p[4] || '-').trim(),
+          status: (p[5] || '-').trim(),
+          modelo: (p[6] || '-').trim(),
+          re: (p[8] || '-').trim()
+        };
+      }).filter(v => v.placa);
+    }
+
+    function carregarBaseVeiculos() {
+      let usarLocal = false;
+      try {
+        const savedJson = localStorage.getItem(STORAGE_KEY_BASE);
+        if (savedJson) {
+          const saved = JSON.parse(savedJson);
+          if (saved && saved.tsv && (saved.timestamp || 0) >= (BASE_META.timestamp || 0)) {
+            currentTsvBase = saved.tsv;
+            currentBaseMeta = {
+              origem: saved.origem || 'Planilha importada',
+              timestamp: saved.timestamp || Date.now()
+            };
+            usarLocal = true;
+          }
+        }
+      } catch (e) {
+        console.warn("Não foi possível ler base salva localmente:", e);
+      }
+
+      if (!usarLocal) {
+        currentTsvBase = RAW_DATA_TSV;
+        currentBaseMeta = { ...BASE_META };
+      }
+
+      VEICULOS_DATA = parseTsvToVeiculos(currentTsvBase);
       popularDatalistPlacas();
+      atualizarStatusBaseUI(usarLocal);
+    }
+
+    function atualizarStatusBaseUI(temSobrescritaLocal) {
+      const badge = document.getElementById('badgeTotalVeiculos');
+      const statusTxt = document.getElementById('statusBaseVeiculos');
+      const btnBaixar = document.getElementById('btnBaixarHtmlAtualizado');
+      const btnRestaurar = document.getElementById('btnRestaurarBase');
+
+      badge.textContent = `${VEICULOS_DATA.length} veículos`;
+      statusTxt.textContent = `${currentBaseMeta.origem} — Nomes de condutores ocultos (LGPD).`;
+
+      btnBaixar.style.display = temSobrescritaLocal ? 'inline-block' : 'none';
+      btnRestaurar.style.display = temSobrescritaLocal ? 'inline-block' : 'none';
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      carregarBaseVeiculos();
       initSignatureCanvas();
       definirDataHoraPadrao();
     });
@@ -1402,6 +1496,246 @@ ICO6712	ICOMON TECNOLOGIA	1991	BASE VILA GUILHERME	101003-1019	Em Uso	Carreta	-	
         opt.textContent = `${v.placa} - ${v.modelo} (${v.departamento})`;
         datalist.appendChild(opt);
       });
+    }
+
+    /* =======================================================
+       IMPORTAÇÃO MENSAL DA PLANILHA EXCEL / CSV (LGPD SAFE)
+       ======================================================= */
+    function normalizarTextoHeader(str) {
+      return String(str || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    }
+
+    function limparCelulaTSV(val) {
+      return String(val ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+    }
+
+    function importarPlanilhaVeiculos(input) {
+      const file = input.files[0];
+      if (!file) return;
+
+      if (typeof XLSX === 'undefined') {
+        alert("Biblioteca de leitura Excel indisponível. Verifique sua conexão com a internet e recarregue a página.");
+        input.value = '';
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        try {
+          const data = new Uint8Array(e.target.result);
+          const workbook = XLSX.read(data, { type: 'array' });
+          const firstSheetName = workbook.SheetNames[0];
+          const sheet = workbook.Sheets[firstSheetName];
+
+          const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
+          if (!rows || rows.length === 0) {
+            alert("A planilha selecionada está vazia.");
+            return;
+          }
+
+          // Localiza a linha de cabeçalho procurando a coluna "Placa"
+          let headerRowIdx = -1;
+          for (let i = 0; i < Math.min(rows.length, 15); i++) {
+            const normRow = rows[i].map(normalizarTextoHeader);
+            if (normRow.some(col => col === 'placa' || col.includes('placa'))) {
+              headerRowIdx = i;
+              break;
+            }
+          }
+
+          let idxPlaca = 0, idxProp = 1, idxMod = 2, idxDep = 3, idxCC = 4, idxStatus = 5, idxModelo = 6, idxRE = 8;
+          let startDataIdx = 0;
+
+          if (headerRowIdx !== -1) {
+            const headers = rows[headerRowIdx].map(normalizarTextoHeader);
+            const findCol = (matchers, fallback) => {
+              const found = headers.findIndex(h => matchers.some(m => h === m || h.includes(m)));
+              return found !== -1 ? found : fallback;
+            };
+
+            idxPlaca  = findCol(['placa'], 0);
+            idxProp   = findCol(['proprietario', 'locadora'], 1);
+            idxMod    = findCol(['mod', 'ano'], 2);
+            idxDep    = findCol(['departamento', 'base', 'local'], 3);
+            idxCC     = findCol(['centro custo', 'centro de custo', 'c. custo', 'cc'], 4);
+            idxStatus = findCol(['status', 'situacao'], 5);
+            idxModelo = findCol(['modelo', 'veiculo'], 6);
+            idxRE     = findCol(['re', 'matricula'], 8);
+            // Coluna "Condutor" é intencionalmente ignorada por conta da LGPD
+            startDataIdx = headerRowIdx + 1;
+          } else {
+            // Caso não tenha cabeçalho explícito, tenta a partir da linha 0 (ou pula se primeira linha for texto "Placa")
+            startDataIdx = normalizarTextoHeader(rows[0][0]) === 'placa' ? 1 : 0;
+          }
+
+          const mapaPlacas = new Map();
+          for (let i = startDataIdx; i < rows.length; i++) {
+            const row = rows[i];
+            if (!row || row.length === 0) continue;
+
+            const placa = limparCelulaTSV(row[idxPlaca]).toUpperCase();
+            if (!placa || placa === 'PLACA' || placa.length < 5) continue;
+
+            const prop = limparCelulaTSV(row[idxProp]) || '-';
+            const mod = limparCelulaTSV(row[idxMod]) || '-';
+            const dep = limparCelulaTSV(row[idxDep]) || '-';
+            const cc = limparCelulaTSV(row[idxCC]) || '-';
+            const status = limparCelulaTSV(row[idxStatus]) || '-';
+            const modelo = limparCelulaTSV(row[idxModelo]) || '-';
+            const re = limparCelulaTSV(row[idxRE]) || '-';
+
+            // Mantém "-" no campo de condutor (LGPD)
+            const tsvLine = [placa, prop, mod, dep, cc, status, modelo, '-', re].join('\t');
+            mapaPlacas.set(placa, tsvLine);
+          }
+
+          if (mapaPlacas.size === 0) {
+            alert("Nenhum veículo válido encontrado na planilha. Verifique se a coluna 'Placa' está preenchida.");
+            return;
+          }
+
+          const novoTsv = Array.from(mapaPlacas.values()).join('\n');
+          const agora = new Date();
+          const dataFormatada = agora.toLocaleDateString('pt-BR') + ' às ' + agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+          const origemTexto = `Atualizada em ${dataFormatada} (${file.name})`;
+
+          currentTsvBase = novoTsv;
+          currentBaseMeta = {
+            origem: origemTexto,
+            timestamp: agora.getTime()
+          };
+
+          try {
+            localStorage.setItem(STORAGE_KEY_BASE, JSON.stringify({
+              tsv: currentTsvBase,
+              origem: currentBaseMeta.origem,
+              timestamp: currentBaseMeta.timestamp
+            }));
+          } catch (err) {
+            console.warn("Não foi possível salvar no localStorage:", err);
+          }
+
+          VEICULOS_DATA = parseTsvToVeiculos(currentTsvBase);
+          popularDatalistPlacas();
+          atualizarStatusBaseUI(true);
+
+          // Atualiza placa já digitada, se houver
+          const placaDigitada = document.getElementById('placaSearchInput').value;
+          if (placaDigitada) {
+            onPlacaSelected(placaDigitada);
+          }
+
+          alert(`Base atualizada com sucesso!\n\n• ${VEICULOS_DATA.length} veículos importados.\n• Nomes de condutores descartados (LGPD).\n\nDica: Clique em "Baixar HTML Atualizado" se desejar gerar um arquivo HTML definitivo com esta base embutida para distribuir.`);
+        } catch (err) {
+          console.error("Erro ao importar planilha:", err);
+          alert("Erro ao ler a planilha. Certifique-se de que é um arquivo .xlsx, .xls ou .csv válido.");
+        } finally {
+          input.value = '';
+        }
+      };
+
+      reader.readAsArrayBuffer(file);
+    }
+
+    function restaurarBasePadrao() {
+      if (!confirm("Deseja remover a planilha importada neste navegador e voltar para a base embutida no arquivo HTML?")) {
+        return;
+      }
+      localStorage.removeItem(STORAGE_KEY_BASE);
+      clearVehicleData();
+      carregarBaseVeiculos();
+    }
+
+    function baixarHtmlAtualizado() {
+      const clone = document.documentElement.cloneNode(true);
+
+      // Reseta estado visual do Wizard no HTML exportado para iniciar limpo na Etapa 1
+      clone.querySelectorAll('.form-step').forEach(el => el.classList.remove('active'));
+      const step1 = clone.querySelector('#step-1');
+      if (step1) step1.classList.add('active');
+
+      clone.querySelectorAll('.step-item').forEach(item => {
+        item.classList.remove('active', 'completed');
+        if (item.getAttribute('data-step') === '1') item.classList.add('active');
+      });
+
+      const resetAttr = (sel, prop, val) => {
+        const el = clone.querySelector(sel);
+        if (el) {
+          if (prop === 'value') el.setAttribute('value', val);
+          else if (prop === 'hide') el.style.display = 'none';
+          else if (prop === 'show') el.style.display = 'block';
+        }
+      };
+
+      resetAttr('#tipoEquipamento', 'value', '');
+      resetAttr('#placaSearchInput', 'value', '');
+      resetAttr('#vehicleInfoContainer', 'hide');
+      resetAttr('#noVehicleSelectedMsg', 'show');
+      resetAttr('#liveResultBox', 'hide');
+      resetAttr('#btnVoltar', 'hide');
+      resetAttr('#btnImprimir', 'hide');
+      resetAttr('#btnGerarPDF', 'hide');
+      resetAttr('#btnBaixarHtmlAtualizado', 'hide');
+      resetAttr('#btnRestaurarBase', 'hide');
+
+      const btnAvancar = clone.querySelector('#btnAvancar');
+      if (btnAvancar) btnAvancar.style.display = 'inline-block';
+
+      ['#card-tipo-veiculo', '#card-tipo-gerador'].forEach(sel => {
+        const card = clone.querySelector(sel);
+        if (card) card.classList.remove('selected');
+      });
+
+      const datalist = clone.querySelector('#placasDatalist');
+      if (datalist) datalist.innerHTML = '';
+
+      // Atualiza o conteúdo do script principal com a nova base embutida
+      const scriptEl = clone.querySelector('#mainAppScript');
+      if (scriptEl) {
+        let scriptText = scriptEl.textContent;
+
+        const tsvEscapado = currentTsvBase
+          .replace(/\\/g, '\\\\')
+          .replace(/`/g, '\\`')
+          .replace(/\$\{/g, '\\${');
+
+        const novoMetaJson = JSON.stringify({
+          origem: currentBaseMeta.origem,
+          timestamp: currentBaseMeta.timestamp
+        }, null, 2);
+
+        scriptText = scriptText.replace(
+          /\/\* INICIO_META_BASE \*\/[\s\S]*?\/\* FIM_META_BASE \*\//,
+          `/* INICIO_META_BASE */\n    const BASE_META = ${novoMetaJson};\n    /* FIM_META_BASE */`
+        );
+
+        scriptText = scriptText.replace(
+          /\/\* INICIO_BASE_VEICULOS \*\/[\s\S]*?\/\* FIM_BASE_VEICULOS \*\//,
+          `/* INICIO_BASE_VEICULOS */\n    const RAW_DATA_TSV = \`${tsvEscapado}\`;\n    /* FIM_BASE_VEICULOS */`
+        );
+
+        scriptEl.textContent = scriptText;
+      }
+
+      const htmlFinal = '<!DOCTYPE html>\n' + clone.outerHTML;
+      const blob = new Blob([htmlFinal], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+
+      const hoje = new Date();
+      const stamp = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-${String(hoje.getDate()).padStart(2, '0')}`;
+
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Relatorio_Fumaca_Preta_ICOMON_${stamp}.html`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
     }
 
     function selectTipoEquipamento(tipo) {
